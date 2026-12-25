@@ -4,7 +4,7 @@ import {
   RotateCcw, CheckCircle2, XCircle, Sparkles, Loader2, Volume2,
   Lightbulb, Trash2, FolderOpen, ArrowLeft, Database, Sun, Moon,
   FileSpreadsheet, LayoutDashboard, BookMarked, BrainCircuit, Zap,
-  ChevronDown, ChevronUp, FileText, LogOut, User, Flame, CalendarClock, MessageSquare, Users, Headphones, Trophy, Keyboard
+  ChevronDown, ChevronUp, FileText, LogOut, User, Flame, CalendarClock, MessageSquare, Users, Headphones, Trophy, Keyboard, Settings
 } from "lucide-react";
 import confetti from "canvas-confetti";
 import localforage from "localforage";
@@ -21,6 +21,8 @@ import AudioTranscriptionView from "./views/AudioTranscriptionView.jsx";
 import DashboardView from "./views/DashboardView.jsx";
 import LeaderboardView from "./views/LeaderboardView.jsx";
 import ReadingPracticeView from "./views/ReadingPracticeView.jsx";
+import SettingsView from "./views/SettingsView.jsx";
+import ConfirmModal from "./components/ConfirmModal.jsx";
 
 export default function App() {
   const [user, setUser] = useState(() => JSON.parse(localStorage.getItem("engmaster-user") || "null"));
@@ -39,6 +41,20 @@ export default function App() {
   const [isQuizOngoing, setIsQuizOngoing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [dark, setDark] = useDarkMode();
+  const [serverWaking, setServerWaking] = useState(false);
+  const [confirmState, setConfirmState] = useState({ open: false, title: "", message: "", onConfirm: null });
+
+  // Listen for Render cold-start retry events
+  useEffect(() => {
+    const onWaking = () => setServerWaking(true);
+    const onReady = () => setServerWaking(false);
+    window.addEventListener("server-waking", onWaking);
+    window.addEventListener("server-ready", onReady);
+    return () => {
+      window.removeEventListener("server-waking", onWaking);
+      window.removeEventListener("server-ready", onReady);
+    };
+  }, []);
 
   // Handle auto logout
   useEffect(() => {
@@ -219,30 +235,75 @@ export default function App() {
     }
   };
 
-  const handleDeleteTopic = useCallback(async (topicId, topicName) => {
-    if (!window.confirm(`Xóa buổi "${topicName}" và toàn bộ từ vựng?`)) return;
-    try {
-      await axios.delete(`${API_BASE}/topics/${topicId}`);
-      if (selectedTopic?.topic_id === topicId) { setSelectedTopic(null); setVocabList([]); }
-      await fetchInitialData();
-      showToast("Đã xóa chủ điểm", "success");
-    } catch { showToast("Lỗi khi xóa chủ điểm.", "error"); }
+  const handleDeleteTopic = useCallback((topicId, topicName) => {
+    setConfirmState({
+      open: true,
+      title: "Xóa bộ từ vựng",
+      message: `Bạn có chắc muốn xóa buổi "${topicName}" và toàn bộ từ vựng bên trong?`,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        try {
+          await axios.delete(`${API_BASE}/topics/${topicId}`);
+          if (selectedTopic?.topic_id === topicId) { setSelectedTopic(null); setVocabList([]); }
+          await fetchInitialData();
+          showToast("Đã xóa chủ điểm", "success");
+        } catch (err) {
+          showToast(err.response?.data?.message || "Lỗi khi xóa chủ điểm.", "error");
+        }
+      },
+    });
   }, [selectedTopic, fetchInitialData]);
 
-  const handleDeleteGroup = useCallback(async (groupName, groupTopics) => {
-    if (!window.confirm(`Xóa toàn bộ file "${groupName}" gồm ${groupTopics.length} sheet và tất cả từ vựng?`)) return;
-    try {
-      await Promise.all(groupTopics.map(topic => axios.delete(`${API_BASE}/topics/${topic.topic_id}`)));
-      if (selectedTopic && groupTopics.find(t => t.topic_id === selectedTopic.topic_id)) { 
-        setSelectedTopic(null); setVocabList([]); 
-      }
-      await fetchInitialData();
-      showToast(`Đã xóa file "${groupName}"`, "success");
-    } catch (err) { 
-      console.error("Lỗi xóa group:", err);
-      showToast("Lỗi khi xóa file.", "error"); 
-    }
+  const handleDeleteGroup = useCallback((groupName, groupTopics) => {
+    setConfirmState({
+      open: true,
+      title: "Xóa toàn bộ file",
+      message: `Bạn có chắc muốn xóa toàn bộ file "${groupName}" gồm ${groupTopics.length} sheet và tất cả từ vựng?`,
+      onConfirm: async () => {
+        setConfirmState((s) => ({ ...s, open: false }));
+        try {
+          await Promise.all(groupTopics.map(topic => axios.delete(`${API_BASE}/topics/${topic.topic_id}`)));
+          if (selectedTopic && groupTopics.find(t => t.topic_id === selectedTopic.topic_id)) { 
+            setSelectedTopic(null); setVocabList([]); 
+          }
+          await fetchInitialData();
+          showToast(`Đã xóa file "${groupName}"`, "success");
+        } catch (err) { 
+          console.error("Lỗi xóa group:", err);
+          showToast(err.response?.data?.message || "Lỗi khi xóa file.", "error"); 
+        }
+      },
+    });
   }, [selectedTopic, fetchInitialData]);
+
+  const handleAddVocab = useCallback(async (topicId, payload) => {
+    try {
+      const res = await axios.post(`${API_BASE}/topics/${topicId}/vocabularies`, payload);
+      if (res.data?.data) {
+        setVocabList(prev => [...prev, res.data.data]);
+        await fetchInitialData();
+      }
+      showToast(`Đã thêm từ "${payload.word}"`, "success");
+      return true;
+    } catch (err) {
+      showToast(err.response?.data?.message || "Lỗi khi thêm từ vựng.", "error");
+      return false;
+    }
+  }, [fetchInitialData]);
+
+  const handleUpdateVocab = useCallback(async (vocabId, payload) => {
+    try {
+      const res = await axios.put(`${API_BASE}/vocabularies/${vocabId}`, payload);
+      if (res.data?.data) {
+        setVocabList(prev => prev.map(v => v.vocabulary_id === vocabId ? { ...v, ...res.data.data } : v));
+      }
+      showToast(`Đã cập nhật từ "${payload.word}"`, "success");
+      return true;
+    } catch (err) {
+      showToast(err.response?.data?.message || "Lỗi khi sửa từ vựng.", "error");
+      return false;
+    }
+  }, []);
 
   const handleDeleteVocab = useCallback(async (vocabId, word) => {
     try {
@@ -250,7 +311,7 @@ export default function App() {
       setVocabList(prev => prev.filter(v => v.vocabulary_id !== vocabId));
       await fetchInitialData();
       showToast(`Đã xóa từ "${word}"`, "success");
-    } catch { showToast("Lỗi khi xóa từ vựng.", "error"); }
+    } catch (err) { showToast(err.response?.data?.message || "Lỗi khi xóa từ vựng.", "error"); }
   }, [fetchInitialData]);
 
   const totalVocab = useMemo(() => topics.reduce((s, t) => s + Number(t.vocab_count || 0), 0), [topics]);
@@ -261,6 +322,7 @@ export default function App() {
     { id: "flashcard", icon: Layers,         label: "Thẻ bài" },
     { id: "quiz",      icon: BrainCircuit,   label: "Kiểm tra" },
     { id: "reading",   icon: FileText,       label: "Luyện đọc" },
+    { id: "settings",  icon: Settings,       label: "Cài đặt" },
   ];
   if (user?.role === 'admin') {
     navItems.push({ id: "transcribe",icon: Headphones,     label: "Luyện nghe" });
@@ -429,6 +491,12 @@ export default function App() {
         </header>
 
         <main className="flex-1 px-4 md:px-8 py-8 md:py-10 max-w-6xl w-full mx-auto">
+          {serverWaking && (
+            <div className="mb-6 px-4 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-sm font-medium flex items-center gap-2.5 animate-fade-in">
+              <Loader2 size={16} className="animate-spin shrink-0" />
+              <span>Đang đánh thức máy chủ, vui lòng chờ vài giây...</span>
+            </div>
+          )}
           {isLoadingTopics ? (
              <div className="p-8 space-y-8 animate-pulse max-w-5xl mx-auto w-full">
                <div className="h-12 bg-slate-200 dark:bg-slate-800 rounded-2xl w-1/4"></div>
@@ -461,6 +529,8 @@ export default function App() {
                       handleDeleteTopic={handleDeleteTopic}
                       handleDeleteVocab={handleDeleteVocab}
                       handleDeleteGroup={handleDeleteGroup}
+                      handleAddVocab={handleAddVocab}
+                      handleUpdateVocab={handleUpdateVocab}
                       totalVocab={totalVocab}
                     />
                 </div>
@@ -495,6 +565,11 @@ export default function App() {
                   <LeaderboardView />
                 </div>
               )}
+              {activeTab === "settings" && (
+                <div className="animate-slide-up">
+                  <SettingsView user={user} onUserUpdate={setUser} />
+                </div>
+              )}
             </>
           )}
         </main>
@@ -502,6 +577,15 @@ export default function App() {
       </div>
 
       {/* Đã xoá AIFloatingChat theo yêu cầu */}
+
+      <ConfirmModal
+        open={confirmState.open}
+        title={confirmState.title}
+        message={confirmState.message}
+        confirmText="Xóa"
+        onConfirm={confirmState.onConfirm}
+        onCancel={() => setConfirmState((s) => ({ ...s, open: false }))}
+      />
 
       {pendingWorkbook && (
         <SheetSelectModal

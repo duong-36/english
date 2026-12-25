@@ -61,6 +61,13 @@ async function autoMigrate() {
   }
 
   try {
+    await pool.query("ALTER TABLE users ADD COLUMN display_name VARCHAR(100) NULL");
+    console.log("Auto-migrated: Added display_name column to DB.");
+  } catch (e) {
+    if (e.code === 'ER_DUP_FIELDNAME') console.log("display_name column already exists.");
+  }
+
+  try {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS reading_exercises (
         exercise_id INT AUTO_INCREMENT PRIMARY KEY,

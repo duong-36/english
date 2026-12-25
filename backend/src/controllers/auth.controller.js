@@ -64,7 +64,7 @@ exports.login = async (req, res) => {
     }
 
     const token = jwt.sign({ user_id: user.user_id, email: user.email, role: role }, JWT_SECRET, { expiresIn: '30d' });
-    res.json({ success: true, message: "Đăng nhập thành công", token, user: { user_id: user.user_id, email: user.email, role: role } });
+    res.json({ success: true, message: "Đăng nhập thành công", token, user: { user_id: user.user_id, email: user.email, role: role, display_name: user.display_name || null } });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -82,21 +82,62 @@ exports.getStats = async (req, res) => {
 exports.getLeaderboard = async (req, res) => {
   try {
     const [topUsers] = await pool.execute(`
-      SELECT u.user_id, u.email, s.xp, s.streak_days 
+      SELECT u.user_id, u.email, u.display_name, s.xp, s.streak_days 
       FROM users u
       JOIN user_stats s ON u.user_id = s.user_id
       ORDER BY s.xp DESC, s.streak_days DESC
       LIMIT 10
     `);
     
-    // Mask email for privacy (e.g. j***@gmail.com)
+    // Prefer display_name; fallback to masked email for privacy
     const maskedUsers = topUsers.map(user => {
+      if (user.display_name && user.display_name.trim()) {
+        return { ...user, email: user.display_name.trim() };
+      }
       const parts = user.email.split('@');
       const maskedName = parts[0].length > 2 ? parts[0].substring(0, 2) + '***' : parts[0] + '***';
       return { ...user, email: `${maskedName}@${parts[1]}` };
     });
 
     res.json({ success: true, data: maskedUsers });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.updateProfile = async (req, res) => {
+  const displayName = String(req.body.display_name || "").trim();
+  if (displayName.length > 100) {
+    return res.status(400).json({ success: false, message: "Tên hiển thị tối đa 100 ký tự." });
+  }
+  try {
+    await pool.execute("UPDATE users SET display_name = ? WHERE user_id = ?", [displayName || null, req.user.user_id]);
+    res.json({ success: true, message: "Đã cập nhật tên hiển thị.", data: { display_name: displayName || null } });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.changePassword = async (req, res) => {
+  const { currentPassword, newPassword } = req.body;
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ success: false, message: "Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới." });
+  }
+  if (String(newPassword).length < 6) {
+    return res.status(400).json({ success: false, message: "Mật khẩu mới phải có ít nhất 6 ký tự." });
+  }
+  try {
+    const [users] = await pool.execute("SELECT password_hash FROM users WHERE user_id = ?", [req.user.user_id]);
+    if (users.length === 0) return res.status(404).json({ success: false, message: "Không tìm thấy tài khoản." });
+
+    const valid = await bcrypt.compare(currentPassword, users[0].password_hash);
+    if (!valid) return res.status(400).json({ success: false, message: "Mật khẩu hiện tại không đúng." });
+
+    const salt = await bcrypt.genSalt(10);
+    const newHash = await bcrypt.hash(newPassword, salt);
+    await pool.execute("UPDATE users SET password_hash = ? WHERE user_id = ?", [newHash, req.user.user_id]);
+
+    res.json({ success: true, message: "Đã đổi mật khẩu thành công." });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

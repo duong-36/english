@@ -9,7 +9,10 @@ axios.interceptors.request.use((config) => {
 }, (error) => Promise.reject(error));
 
 axios.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    window.dispatchEvent(new Event("server-ready"));
+    return response;
+  },
   async (error) => {
     const config = error.config;
     const isFormData = typeof FormData !== "undefined" && config?.data instanceof FormData;
@@ -17,13 +20,15 @@ axios.interceptors.response.use(
     if (config && !isFormData && (!error.response || [502, 503, 504].includes(error.response.status))) {
       config._retryCount = (config._retryCount || 0) + 1;
       if (config._retryCount <= 3) {
+        window.dispatchEvent(new CustomEvent("server-waking", { detail: { attempt: config._retryCount } }));
         console.warn(`[API Retry ${config._retryCount}/3] Đang thử kết nối lại do server đang khởi động...`);
         await new Promise(resolve => setTimeout(resolve, 2000 * config._retryCount));
         return axios(config);
       }
+      window.dispatchEvent(new Event("server-ready"));
     }
 
-    if (error.response?.status === 401 || error.response?.status === 403) {
+    if (error.response?.status === 401) {
       localStorage.removeItem("engmaster-token");
       localStorage.removeItem("engmaster-user");
       window.dispatchEvent(new Event("auth-expired"));

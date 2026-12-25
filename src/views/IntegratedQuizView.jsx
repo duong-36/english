@@ -12,6 +12,7 @@ import axios, { API_BASE } from "../utils/api.js";
 import { playSound, speakWord } from "../utils/audio.js";
 import { showToast, ToastContainer } from "../utils/toast.jsx";
 import useDarkMode from "../hooks/useDarkMode.js";
+import { getSettings } from "../utils/settings.js";
 
 // Chuẩn hóa chuỗi: lowercase, xóa dấu tiếng Việt, ký tự đặc biệt
 const normalizeStr = (s) => s ? String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim() : '';
@@ -68,6 +69,63 @@ export default function IntegratedQuizView({ vocabList, setIsQuizOngoing, onBack
     { id: 'listen-vi', label: 'Nghe TV - Gõ TA' }
   ];
   const [selectedMode, setSelectedMode] = useState('multiple-choice');
+  const [questionLimit, setQuestionLimit] = useState(0); // 0 = tất cả
+  const [autoAdvance, setAutoAdvance] = useState(() => getSettings().quizAutoAdvance);
+  const [sessionTotal, setSessionTotal] = useState(vocabList?.length || 0);
+  const [savedSession, setSavedSession] = useState(null);
+
+  const storageKey = useMemo(() => {
+    const ids = (vocabList || []).map(v => v.vocabulary_id).slice(0, 50).join(",");
+    return `engmaster-quiz-${vocabList?.length || 0}-${ids.slice(0, 60)}`;
+  }, [vocabList]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) { setSavedSession(null); return; }
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.questions) && parsed.questions.length > 0 && parsed.index < parsed.questions.length) {
+        setSavedSession(parsed);
+      } else {
+        setSavedSession(null);
+      }
+    } catch {
+      setSavedSession(null);
+    }
+  }, [storageKey]);
+
+  // Lưu tiến độ đang làm vào localStorage
+  useEffect(() => {
+    if (gameState !== 'playing' || questions.length === 0) return;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({
+        questions,
+        index,
+        score,
+        mistakes,
+        streak,
+        maxStreak,
+        sessionTotal,
+        selectedMode,
+      }));
+    } catch { /* ignore storage limit */ }
+  }, [gameState, questions, index, score, mistakes, streak, maxStreak, sessionTotal, selectedMode, storageKey]);
+
+  const resumeQuiz = () => {
+    if (!savedSession) return;
+    setQuestions(savedSession.questions);
+    setIndex(savedSession.index || 0);
+    setScore(savedSession.score || 0);
+    setMistakes(savedSession.mistakes || []);
+    setStreak(savedSession.streak || 0);
+    setMaxStreak(savedSession.maxStreak || 0);
+    setSessionTotal(savedSession.sessionTotal || savedSession.questions.length);
+    setSelectedMode(savedSession.selectedMode || 'multiple-choice');
+    setSelected(null);
+    setFeedback(null);
+    setInput("");
+    setGameState('playing');
+  };
 
   // Map tất cả các nghĩa của từ tiếng Anh trong vocabList hiện tại
   const localMeaningsMap = useMemo(() => {
@@ -114,7 +172,15 @@ export default function IntegratedQuizView({ vocabList, setIsQuizOngoing, onBack
   }, [localMeaningsMap, globalMeaningsMap]);
 
   const startQuiz = () => {
-    const mixed = [...vocabList].sort(() => 0.5 - Math.random()).map(w => {
+    try { localStorage.removeItem(storageKey); } catch {}
+    setSavedSession(null);
+
+    const shuffledAll = [...vocabList].sort(() => 0.5 - Math.random());
+    const sliced = questionLimit > 0 && questionLimit < shuffledAll.length
+      ? shuffledAll.slice(0, questionLimit)
+      : shuffledAll;
+
+    const mixed = sliced.map(w => {
       const qType = selectedMode;
       const validMeanings = getValidMeaningsForWord(w.word, w.meaning);
       
@@ -169,7 +235,7 @@ export default function IntegratedQuizView({ vocabList, setIsQuizOngoing, onBack
       }
       return { ...w, qType, options, validMeanings };
     });
-    setQuestions(mixed); setIndex(0); setScore(0); setGameState('playing'); 
+    setQuestions(mixed); setSessionTotal(mixed.length); setIndex(0); setScore(0); setGameState('playing'); 
     setSelected(null); setFeedback(null); setInput(""); setMistakes([]);
     setStreak(0); setMaxStreak(0);
   };
@@ -182,14 +248,16 @@ export default function IntegratedQuizView({ vocabList, setIsQuizOngoing, onBack
     }
   }, [gameState, index, feedback]);
 
-  // Auto play audio for listening modes
+  // Auto play audio for listening modes (or when user enabled autoSpeak in Settings)
   useEffect(() => {
     if (gameState === 'playing' && !feedback && questions[index]) {
       const q = questions[index];
       if (q.qType === 'listen-en') {
-        speakWord(q.word, 'en-US');
+        speakWord(q.word);
       } else if (q.qType === 'listen-vi') {
         speakWord(q.meaning, 'vi-VN');
+      } else if (getSettings().autoSpeak && (q.qType === 'multiple-choice' || q.qType === 'typing-en-vi')) {
+        speakWord(q.word);
       }
     }
   }, [gameState, index, questions, feedback]);
@@ -249,13 +317,14 @@ export default function IntegratedQuizView({ vocabList, setIsQuizOngoing, onBack
 
   useEffect(() => {
     let timer;
-    if (feedback && gameState === 'playing') {
+    if (feedback && gameState === 'playing' && autoAdvance) {
+      const delay = feedback.isCorrect ? (getSettings().quizAutoAdvanceDelay || 1000) : Math.max(getSettings().quizAutoAdvanceDelay || 1000, 1200);
       timer = setTimeout(() => {
         if (autoNextRef.current) autoNextRef.current();
-      }, feedback.isCorrect ? 1000 : 1200);
+      }, delay);
     }
     return () => clearTimeout(timer);
-  }, [feedback, gameState]);
+  }, [feedback, gameState, autoAdvance]);
 
   const handleMCQAnswer = async (opt) => {
     if (selected || feedback) return;
@@ -392,9 +461,11 @@ export default function IntegratedQuizView({ vocabList, setIsQuizOngoing, onBack
     }
 
     if (index === newQuestions.length - 1) {
+      try { localStorage.removeItem(storageKey); } catch {}
+      setSavedSession(null);
       setGameState('result');
       const finalScore = score + (isCorrect && !q.hasFailed ? 1 : 0);
-      if (finalScore === vocabList.length) {
+      if (finalScore === (sessionTotal || vocabList.length)) {
         confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 } });
       }
       addXP(finalScore * 10); // 10 XP per correct answer
@@ -456,6 +527,45 @@ export default function IntegratedQuizView({ vocabList, setIsQuizOngoing, onBack
           })}
         </div>
 
+        {savedSession && (
+          <div className="mb-6 p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 flex flex-col sm:flex-row items-center justify-between gap-3 text-left">
+            <div>
+              <p className="font-bold text-amber-800 dark:text-amber-300 text-sm">Bạn có bài làm dở ({savedSession.index}/{savedSession.questions.length} câu)</p>
+              <p className="text-xs text-amber-600 dark:text-amber-400">Tiếp tục từ chỗ đang làm hoặc bắt đầu lượt mới bên dưới.</p>
+            </div>
+            <button onClick={resumeQuiz} className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm shrink-0 transition-colors">
+              Tiếp tục
+            </button>
+          </div>
+        )}
+
+        <div className="mb-6 text-left">
+          <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Số lượng câu mỗi lượt ({vocabList.length} từ)</p>
+          <div className="grid grid-cols-4 gap-2">
+            {[20, 50, 100, 0].map(lim => {
+              const label = lim === 0 ? `Tất cả (${vocabList.length})` : `${lim} câu`;
+              const disabled = lim > 0 && lim >= vocabList.length;
+              const active = questionLimit === lim;
+              return (
+                <button
+                  key={lim}
+                  disabled={disabled}
+                  onClick={() => setQuestionLimit(lim)}
+                  className={`py-2 px-2 rounded-xl text-xs sm:text-sm font-bold border-2 transition-all ${
+                    active
+                      ? "border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300"
+                      : disabled
+                      ? "border-slate-100 dark:border-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed"
+                      : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-brand-300"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <button onClick={startQuiz} className="vip-btn w-full py-4 bg-gradient-to-r from-brand-600 to-brand-500 hover:from-brand-500 hover:to-brand-600 text-white font-black text-lg rounded-2xl shadow-xl shadow-brand-500/30 transition-all transform hover:-translate-y-1 uppercase tracking-wide">
           Bắt đầu ngay
         </button>
@@ -472,7 +582,7 @@ export default function IntegratedQuizView({ vocabList, setIsQuizOngoing, onBack
           <div className="text-center">
             <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Điểm số</p>
             <p className="text-xl text-slate-600 dark:text-slate-300 font-medium">
-              <span className="text-brand-500 font-black text-4xl mr-1">{score}</span> / {vocabList.length}
+              <span className="text-brand-500 font-black text-4xl mr-1">{score}</span> / {sessionTotal || vocabList.length}
             </p>
           </div>
           {maxStreak >= 3 && (
@@ -656,6 +766,28 @@ export default function IntegratedQuizView({ vocabList, setIsQuizOngoing, onBack
           </p>
         </div>
       )}
+
+      <div className="mt-6 flex items-center justify-between gap-3">
+        <button
+          onClick={() => setAutoAdvance(a => !a)}
+          className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+            autoAdvance
+              ? "bg-brand-50 dark:bg-brand-900/20 border-brand-200 dark:border-brand-800 text-brand-600 dark:text-brand-300"
+              : "bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500"
+          }`}
+        >
+          Tự chuyển câu: {autoAdvance ? "Bật" : "Tắt"}
+        </button>
+
+        {feedback && (
+          <button
+            onClick={() => nextQuestion()}
+            className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm flex items-center gap-1.5 shadow-md transition-all"
+          >
+            Câu tiếp theo <ChevronRight size={16} />
+          </button>
+        )}
+      </div>
     </div>
   );
 }
