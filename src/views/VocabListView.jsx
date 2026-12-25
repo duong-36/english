@@ -96,14 +96,6 @@ export default function VocabListView({ user, topics, selectedTopic, vocabList, 
                     <tr key={item.vocabulary_id} className="border-b border-slate-100 dark:border-slate-800 hover:bg-brand-50/50 dark:hover:bg-brand-900/10 group">
                       <td className="py-3.5 px-5 text-center text-slate-400 text-sm">{index + 1}</td>
                       <td className="py-3.5 px-5 font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                        <div className="relative group/img cursor-pointer">
-                           <div className="p-1.5 rounded-lg bg-brand-50 dark:bg-brand-900/20 text-brand-500">
-                             <Sparkles size={14} />
-                           </div>
-                           <div className="absolute left-0 bottom-full mb-2 hidden group-hover/img:block z-50 w-40 h-40 bg-white dark:bg-slate-800 rounded-xl shadow-2xl border-2 border-slate-200 dark:border-slate-700 overflow-hidden origin-bottom-left animate-scale-in">
-                             <img src={`https://image.pollinations.ai/prompt/illustration%20of%20${encodeURIComponent(item.word)}%2C%20minimalist%20vector%20art%20style%2C%20white%20background?width=200&height=200&nologo=true`} alt={item.word} className="w-full h-full object-cover" loading="lazy" />
-                           </div>
-                        </div>
                         {item.word} 
                         <button onClick={(e) => { e.stopPropagation(); speakWord(item.word); }} className="ml-2 text-slate-400 hover:text-brand-500 transition-colors" title="Nghe phát âm">
                           <Volume2 size={16} />
